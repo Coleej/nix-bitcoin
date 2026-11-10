@@ -18,10 +18,18 @@
   # tailscale, mariadb and openssl fixes. Bump to nixos-26.11 when cut.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-  # Second input, used for exactly one package: albyhub. nixos-26.05 carries
-  # 1.22.2 and nixpkgs-unstable carries 1.23.0; nothing else is taken from here,
-  # so the rest of the system stays on the supported stable branch. Do not start
-  # pulling other packages from this — see the nixpkgs policy note in AGENTS.md.
+  # Second input, used for exactly three packages the stable branch cannot
+  # provide at the versions we need:
+  #   - albyhub:  nixos-26.05 carries 1.22.2, unstable carries 1.23.0.
+  #   - lnd:      unstable carries 0.21.6-beta (CVE-2026-98432 mitigation);
+  #               nix-bitcoin's own frozen nixpkgs-unstable is stuck at
+  #               0.21.1-beta, and services.lnd.package is the upstream-
+  #               supported override point.
+  #   - rtl:      unstable carries 0.15.16, newer than the 0.15.13 we used to
+  #               vendor; nix-bitcoin's own copy is frozen at 0.15.8.
+  # Nothing else is taken from here, so the rest of the system stays on the
+  # supported stable branch. Do not start pulling other packages from this —
+  # see the nixpkgs policy note in AGENTS.md.
   inputs.nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
   outputs = {
@@ -31,9 +39,11 @@
     nix-bitcoin,
     ...
   }: let
-    # albyhub from nixpkgs-unstable. See that input's comment above: this exists
-    # solely because the stable branch is behind on this one package.
-    albyhubUnstable = nixpkgs-unstable.legacyPackages.x86_64-linux.albyhub;
+    # Packages from nixpkgs-unstable. See that input's comment above: these
+    # exist solely because the stable branch is behind on exactly these
+    # packages (albyhub), or because nix-bitcoin's own frozen pins are
+    # behind (lnd, rtl).
+    inherit (nixpkgs-unstable.legacyPackages.x86_64-linux) albyhub lnd rtl;
   in {
     # `nix fmt` / `nix fmt --check` (AGENTS.md documents this command).
     formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.alejandra;
@@ -41,7 +51,9 @@
     nixosConfigurations.nixbit = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       specialArgs = {
-        inherit albyhubUnstable;
+        albyhubUnstable = albyhub;
+        lndUnstable = lnd;
+        rtlUnstable = rtl;
       };
       modules = [
         # nix-bitcoin service definitions and secret management
@@ -55,24 +67,17 @@
         ./configuration.nix
 
         # nix-bitcoin overlay — kept in a separate inline module so it is
-        # clearly separated from the general system config. `albyhubUnstable`
-        # arrives via specialArgs from the nixpkgs-unstable input.
+        # clearly separated from the general system config. `albyhubUnstable`,
+        # `lndUnstable` and `rtlUnstable` arrive via specialArgs from the
+        # nixpkgs-unstable input.
         (
           {
             albyhubUnstable,
+            lndUnstable,
+            rtlUnstable,
             lib,
-            pkgs,
             ...
-          }: let
-            # RTL 0.15.13, vendored because nix-bitcoin is archived and frozen
-            # at 0.15.8 (missing GHSA-wj92-jhwh-85j5). Injected via
-            # systemd.services.rtl.overrideConfig below, because nix-bitcoin's
-            # rtl module hardcodes its own rtl package in ExecStart and offers
-            # no package option to override.
-            rtlOverride = pkgs.callPackage ./pkgs/rtl.nix {
-              fetchNodeModules = pkgs.callPackage ./pkgs/fetch-node-modules.nix {};
-            };
-          in {
+          }: {
             # ---------------------------------------------------------------------------
             # nix-bitcoin secrets
             # ---------------------------------------------------------------------------
@@ -133,6 +138,14 @@
               dataDir = "/mnt/data/lnd";
               port = 9735;
               restPort = 8081;
+              # LND 0.21.6-beta from nixpkgs-unstable (mitigates
+              # CVE-2026-98432, the MPTCP use-after-free, by disabling Go's
+              # default MPTCP listeners). nix-bitcoin is archived and its own
+              # nixpkgs-unstable pin is frozen at 0.21.1-beta, so this is the
+              # only way to ship the fix. services.lnd.package is the
+              # module's supported override point (ExecStart and lncli both
+              # come from it). No database migrations in this release.
+              package = lndUnstable;
               # Needed to dial out to peers that only have an onion address
               # (roughly half the Lightning network). Inbound connections
               # over our own onion service work regardless of this setting.
@@ -193,13 +206,14 @@
               port = 3000;
             };
 
-            # Swap in the vendored RTL 0.15.13. A targeted mkForce on ExecStart
-            # beats nix-bitcoin's definition of that single key while leaving the
-            # rest of its unit intact (hardening, ExecStartPre macaroon installs,
-            # User, WorkingDirectory). Note that
-            # systemd.services.<name>.overrideConfig no longer exists in current
-            # nixpkgs, so this is how the override has to be done.
-            systemd.services.rtl.serviceConfig.ExecStart = lib.mkForce "${rtlOverride}/bin/rtl";
+            # Swap in RTL 0.15.16 from nixpkgs-unstable. nix-bitcoin's rtl
+            # module hardcodes its own (archived, frozen at 0.15.8) package in
+            # ExecStart and offers no package option, so a targeted mkForce on
+            # ExecStart is the override mechanism. It beats nix-bitcoin's
+            # definition of that single key while leaving the rest of its unit
+            # intact (hardening, ExecStartPre macaroon installs, User,
+            # WorkingDirectory).
+            systemd.services.rtl.serviceConfig.ExecStart = lib.mkForce "${rtlUnstable}/bin/rtl";
 
             # ---------------------------------------------------------------------------
             # Liquid sidechain (disabled - saves ~2-4GB RAM)

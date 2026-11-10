@@ -203,18 +203,19 @@ nix flake metadata .
 
 ### Packages frozen at nix-bitcoin's last release
 
-These cannot be updated by `nix flake update` — nix-bitcoin builds or pins them
-itself and is archived. Verified on 2026-10-08:
+nix-bitcoin is archived, so the packages it pins in `config.nix-bitcoin.pkgs`
+do not move with `nix flake update`. Status as of 2026-11-09:
 
-| Service | Version | Latest upstream | Updatable? |
+| Service | Version | Latest upstream | Status |
 |---|---|---|---|
-| rtl | 0.15.8 | 0.15.13 | No `package` option; needs a vendored build. Missing GHSA-wj92-jhwh-85j5 (fixed in 0.15.12) |
-| mempool | 3.2.1 | 3.3.1 | No — NAPI/rust-gbt build, not vendorable |
-| electrs | 0.11.0 | 0.12.0 | No `package` option |
-| lnd | 0.21.1-beta | 0.21.4-beta | `services.lnd.package` exists, but only nixpkgs-unstable has a newer build |
+| bitcoind | 32.1 | 32.1 | Frozen pin, but already matches both our stable and unstable nixpkgs — nothing to do |
+| lnd | 0.21.6-beta | 0.21.6-beta | **Unfrozen.** `services.lnd.package = lndUnstable` (from our `nixpkgs-unstable` input) in flake.nix. 0.21.6 mitigates CVE-2026-98432 (MPTCP use-after-free); no DB migrations |
+| rtl | 0.15.16 | 0.15.16 | **Unfrozen.** No `package` option in nix-bitcoin's module, so ExecStart is overridden with `lib.mkForce` to nixpkgs-unstable's `rtl` (mainProgram `rtl`). The former vendored build (`pkgs/rtl.nix`, `pkgs/fetch-node-modules.nix`, `pkgs/standalone-rtl.nix`) was deleted once unstable shipped 0.15.16 |
+| electrs | 0.11.0 | 0.12.0 | **Deliberately frozen.** 0.12.0 switches to bindex: it requires Bitcoin Core ≥ 31 with `-rest=1` (we run RPC only), speaks to bitcoind over REST instead of RPC (nix-bitcoin's ExecStart args don't fit), and uses a new index format that forces a full reindex — hours of Electrum downtime for mempool/Sparrow. Treat as its own planned change with maintenance downtime |
+| mempool | 3.2.1 | 3.3.1 | Frozen — NAPI/rust-gbt build, not vendorable, no `package` option |
 
-`bitcoind`, `albyhub`, `nginx`, `tor`, `mariadb`, `tailscale` and the base OS all
-come from our own `nixpkgs` input and track `nixos-26.05` normally.
+`albyhub`, `nginx`, `tor`, `mariadb`, `tailscale` and the base OS all come
+from our own `nixpkgs` input and track `nixos-26.05` normally.
 
 ### Alby Hub (no upstream module)
 
