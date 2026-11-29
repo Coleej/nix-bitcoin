@@ -1,7 +1,9 @@
 # Implementation plan — modernize `nixbit` after the nix-bitcoin archive
 
 - **Status:** Phases 1-3 **shipped and deployed** (2026-10-08). Phase 6 mostly
-  done. Phases 4-5 outstanding. See "Execution log" below.
+  done. Phase 5 is **partly done**: items 5.1 (RTL), 5.3 (albyhub) and 5.7
+  (lnd) shipped 2026-11-08/09; 5.5/5.6 are accepted-frozen. Phase 4 (exposure
+  reduction) still outstanding. See "Execution log" below.
 - **Written:** 2026-10-07
 - **Repo:** `/home/cody/Projects/Nix/nix-bitcoin` (branch `main`, remote `git@github.com:Coleej/nix-bitcoin.git`)
 - **Target host:** `nixbit` (VM; user `cody` is a nix trusted-user, so closures can be pushed without root)
@@ -33,6 +35,9 @@ Consequences for this flake:
    (`b6018f87da91d19d0ab4cf979885689b469cdd41`, dated **2026-06-30**). No security backports have
    reached this node in over three months.
 
+All three were fixed by Phases 1-2 (see the status line above). This list is the **pre-plan
+starting state**, kept because it explains why the plan exists — do not read it as current.
+
 ### What `nix-bitcoin` still gives us (do not lose this)
 
 `generateSecrets` (macaroons/certs in `/etc/nix-bitcoin-secrets`), `onionServices` (wires `.onion`
@@ -54,15 +59,18 @@ definitions). Reproduce with the probes in Appendix A.
 
 ### 2.1 Bitcoin-stack packages (served from `config.nix-bitcoin.pkgs`)
 
-| Package | Current lock | nb `v0.0.139` + `follows` | nb `v0.0.139` + own nixpkgs | Upstream latest |
-|---|---|---|---|---|
-| bitcoind (`bitcoin`) | 31.0 | **31.1** | 31.1 | 31.1 ✅ |
-| lnd | 0.21.1-beta | 0.21.1-beta | 0.21.1-beta | 0.21.4-beta (no security fixes in .2/.3/.4) |
-| clightning (disabled) | 26.04.1 | 26.04.1 | 26.04.1 | 26.04.1 ✅ |
-| electrs | 0.11.0 | 0.11.0 | 0.11.0 | 0.12.0 (2026-09-13) ⚠️ frozen |
-| mempool | 3.2.1 (2025-04) | 3.2.1 | 3.2.1 | 3.3.1 (2026-04-21) ⚠️ frozen |
-| rtl | 0.15.8 (2026-02) | 0.15.8 | 0.15.8 | 0.15.13 (2026-10-01) ⚠️ **frozen, security gap** |
-| albyhub (plain nixpkgs pkg) | 1.20.0 | **1.22.2** | 1.22.2 | 1.24.1 (2026-10-06) |
+| Package | Current lock | nb `v0.0.139` + `follows` | nb `v0.0.139` + own nixpkgs | Upstream latest | Status as of 2026-11-09 |
+|---|---|---|---|---|---|
+| bitcoind (`bitcoin`) | 31.0 | **31.1** | 31.1 | 32.1 | **32.1 live** (tracks our nixpkgs) |
+| lnd | 0.21.1-beta | 0.21.1-beta | 0.21.1-beta | 0.21.6-beta | **0.21.6-beta live** — `services.lnd.package = lndUnstable` (5.7) |
+| clightning (disabled) | 26.04.1 | 26.04.1 | 26.04.1 | 26.04.1 ✅ | unchanged |
+| electrs | 0.11.0 | 0.11.0 | 0.11.0 | 0.12.0 (2026-09-13) | **deliberately frozen** — see 5.6 |
+| mempool | 3.2.1 (2025-04) | 3.2.1 | 3.2.1 | 3.3.1 (2026-04-21) | **accepted frozen** — see 5.5 |
+| rtl | 0.15.8 (2026-02) | 0.15.8 | 0.15.8 | 0.15.16 | **0.15.16 live** (5.1) — no longer vendored |
+| albyhub (plain nixpkgs pkg) | 1.20.0 | **1.22.2** | 1.22.2 | 1.24.1 (2026-10-06) | **1.23.0 live** via `nixpkgs-unstable` input (5.3) |
+
+The first four columns are the 2026-10-07 measurement and are left as recorded;
+the **Status** column is what the flake actually ships now.
 
 Note: services use `config.nix-bitcoin.pkgs.*`, **not** `pkgs.*` (see `modules/lnd.nix:105-108`).
 `nix-bitcoin.pkgs` is built from our `pkgs` for the pinned set and from
@@ -121,9 +129,16 @@ stable, i.e. ~19 stable releases of fixes are missing on the frozen rev.
 and it also allowlisted the application-settings save so an authenticated caller can no longer
 re-point macaroon / rune / config paths or provision an unknown node. The named advisory is
 Eclair-only (we run LND), but the auth-guard sweep is broader and we did not audit the full diff.
-Our RTL is bound to `0.0.0.0:3000` with port 3000 open on every interface, and nix-bitcoin's
-generated RTL config (`modules/rtl.nix:149-157`) contains only `multiPass`, `host`, `port`,
-`SSO`, `nodes` — no `auth` block.
+At the time of writing, RTL was bound to `0.0.0.0:3000` with port 3000 open on every interface,
+and nix-bitcoin's generated RTL config (`modules/rtl.nix:149-157`) contains only `multiPass`,
+`host`, `port`, `SSO`, `nodes` — no `auth` block.
+
+**Resolved 2026-11-08/09 (5.1).** The node now runs RTL **0.15.16** from `nixpkgs-unstable`, so
+the advisory above no longer applies. The history is kept only as a warning: the fix first arrived
+by vendoring `pkgs/rtl.nix` at 0.15.13, and that vendored build was deleted one day later once
+`nixpkgs-unstable` shipped 0.15.16 — see the execution log. Prefer the upstream package over a
+vendored copy whenever it is new enough. RTL is still bound to `0.0.0.0:3000`, so the exposure
+question in Phase 4 item 3 remains open.
 
 **No other frozen package has a published advisory.** Tailscale's newest GHSA is from 2023,
 lnd's are 2022/2024 (both long fixed), and bitcoin/mempool/electrs/albyhub/nginx publish none
@@ -401,8 +416,9 @@ Current state (`configuration.nix:120-133`): ports 22, 8080, 3000, 8081, 8082, 9
 
    Access via `tailscale serve --bg http://127.0.0.1:3000` on the node, or an SSH tunnel
    (`ssh -L 3000:127.0.0.1:3000 cody@nixbit`). This matches nix-bitcoin's documented guidance
-   (`docs/services.md`, RTL section). With RTL off the LAN, the frozen 0.15.8 is no longer
-   remotely reachable — which is what makes Phase 5 optional rather than urgent.
+   (`docs/services.md`, RTL section). Note that RTL is **no longer frozen at 0.15.8** — it ships
+   0.15.16 (5.1, done) — so this item is now defence-in-depth against the *UI being reachable at
+   all*, not mitigation for a known RTL advisory.
 
    Note: `networking.firewall.interfaces.tailscale0` rules become irrelevant for a loopback-bound
    service; keep or drop the 3000 entry to match.
@@ -432,13 +448,13 @@ nix-bitcoin is dead, so these cannot be fixed by upstream. Ordered by value.
 
 | # | Item | Action | Risk |
 |---|---|---|---|
-| 5.1 | RTL 0.15.8 → 0.15.13 | Vendor `pkgs/rtl/default.nix` + `pkgs/build-support/fetch-node-modules.nix` from nix-bitcoin (MIT, same project) into `pkgs/rtl.nix` in this repo; bump `version` to `0.15.13`; recompute the `fetchurl` hash and the `fetchNodeModules` hash; point the unit at it via `systemd.services.rtl.overrideConfig = { ExecStart = "${myRtl}/bin/rtl"; };` | Medium — needs two new hashes; RTL 0.15.10+ may no longer need `npmFlags = "--legacy-peer-deps"` (nb's file has a `TODO-EXTERNAL` about it) |
-| 5.2 | Drop RTL instead of 5.1 | Disable `services.rtl`; use mempool + `nix-bitcoin.nodeinfo` (+ Alby Hub for payments) | Low — but loses a node-management UI |
-| 5.3 | albyhub 1.22.2 → 1.23.0+ | Available in nixpkgs master only. Add a second input pinned to `nixpkgs-unstable` and set `ExecStart` via `systemd.services.albyhub.overrideConfig`, or override `pkgs.albyhub` | Low-medium — unreleased channel |
-| 5.4 | tailscale 1.98.10 → 1.104.x | Same mechanism as 5.3 | Low-medium — unreleased channel; no advisories since 2022 |
+| 5.1 | ~~RTL 0.15.13~~ **RTL 0.15.16 — DONE** | What shipped is *not* the vendored build this row originally proposed. `nixpkgs-unstable` reached 0.15.16, so the override is a one-liner: `systemd.services.rtl.serviceConfig.ExecStart = lib.mkForce "${rtlUnstable}/bin/rtl";`. The vendored `pkgs/rtl.nix`, `pkgs/fetch-node-modules.nix` and `pkgs/standalone-rtl.nix` (built for 0.15.13) were deleted — see the gotcha below | Done. Lesson: check `nixpkgs-unstable` before vendoring |
+| 5.2 | Drop RTL instead of 5.1 | Disable `services.rtl`; use mempool + `nix-bitcoin.nodeinfo` (+ Alby Hub for payments) | Obsolete — 5.1 landed |
+| 5.3 | ~~albyhub 1.22.2 → 1.23.0+~~ **DONE** | `nixpkgs-unstable` input feeds `specialArgs.albyhubUnstable`, and the hand-rolled unit uses `lib.getExe albyhubUnstable`. `pkgs.albyhub` (stable, 1.22.2) is now unused | Done |
+| 5.4 | tailscale → 1.104.x | No longer needs an override: our own `nixpkgs` input already ships 1.104.5 (was 1.98.10 when this plan was written) | Done via Phase 2 |
 | 5.5 | mempool 3.2.1 → 3.3.1 | **Not realistically vendorable** (NAPI + rust-gbt backend build). Accept 3.2.1; Phase 4 makes it tailnet-only; no advisories | Accepted |
-| 5.6 | electrs 0.11.0 → 0.12.0 | Frozen by nix-bitcoin. Accept — it is loopback-only for mempool | Accepted |
-| 5.7 | lnd 0.21.1 → 0.21.4 | `services.lnd.package` exists, but `nixos-26.05` stable is *older* (0.20.1), so this means tracking master. Release notes for 0.21.2/3/4 contain no security fixes | Skip |
+| 5.6 | electrs 0.11.0 → 0.12.0 | **Deliberately frozen, do not bump casually.** 0.12.0 switches to bindex: it wants Bitcoin Core ≥ 31 with `-rest=1`, talks REST instead of RPC (nix-bitcoin's ExecStart args don't fit), and forces a full index rebuild — hours of Electrum downtime for mempool and Sparrow | Accepted; treat as its own planned change with a downtime window |
+| 5.7 | ~~lnd 0.21.1 → 0.21.4~~ **lnd 0.21.6-beta — DONE** | `services.lnd.package = lndUnstable` (0.21.6-beta, from `nixpkgs-unstable`). 0.21.6 mitigates **CVE-2026-98432** (MPTCP listener use-after-free). No DB migrations | Done |
 | 5.8 | Community fork | `ostermayer/nix-bitcoin` has weekly pin bumps + hardening work, but it is a 0-star personal fork — a supply-chain decision, not a technical one. `bitcoin-nix/nix-bitcoin` and others are unmodified forks | Avoid unless the owner opts in |
 
 ### Gotcha: overriding a package that a nix-bitcoin module hardcodes
@@ -446,17 +462,33 @@ nix-bitcoin is dead, so these cannot be fixed by upstream. Ordered by value.
 `services.lnd.package`, `services.bitcoind.package` and `services.mempool.package` are **public**
 options defaulting to `config.nix-bitcoin.pkgs.*`, so those are easy to override. RTL and electrs
 have **no** `package` option — their units hardcode the package path
-(`modules/rtl.nix:216` uses `${nbPkgs.rtl}/bin/rtl`; `modules/electrs.nix:79-81` uses
-`${config.nix-bitcoin.pkgs.electrs}/bin/electrs`). For those, use:
+(`modules/rtl.nix:216` uses `${nbPkgs.rtl}/bin/rtl` in a plain (non-`mkDefault`) assignment;
+`modules/electrs.nix:79-81` does the same for electrs). For those, the override that works is
+`lib.mkForce` on the single key:
 
 ```nix
-systemd.services.rtl.overrideConfig = { ExecStart = "${myRtl}/bin/rtl"; };
+systemd.services.rtl.serviceConfig.ExecStart = lib.mkForce "${rtlUnstable}/bin/rtl";
 ```
 
-`overrideConfig` takes precedence over a module's `serviceConfig` without an `mkForce` conflict,
-and leaves nix-bitcoin's `ExecStartPre` macaroon-install steps intact. Do **not** set
-`systemd.services.rtl.serviceConfig.ExecStart` directly — that collides with the module's
-definition.
+This is what the RTL 0.15.16 change actually uses. `mkForce` beats nix-bitcoin's plain definition
+of that one key and leaves the rest of its `serviceConfig` — `defaultHardening`, the
+`rtl-setup-config` `ExecStartPre`, the macaroon copy, `User`, `WorkingDirectory`,
+`ReadWritePaths` — untouched.
+
+**Corrections to what this section used to say** (both were wrong, found by doing it):
+
+- `systemd.services.<name>.overrideConfig` **does not exist** in current nixpkgs; it was removed.
+  The old advice here to use it was unactionable.
+- The old advice "do **not** set `serviceConfig.ExecStart` directly" was backwards. A *plain*
+  re-assignment does collide with the module's definition, but `lib.mkForce` is exactly the
+  conflict-resolution tool for that, and it is the only option once `overrideConfig` is gone.
+
+Always verify the override landed by reading the generated unit, not by trusting the eval of the
+option you set (they are different failure modes):
+
+```bash
+nix eval --raw .#nixosConfigurations.nixbit.config.systemd.services.rtl.serviceConfig.ExecStart
+```
 
 ### Gotcha: overriding `services.lnd.package` on an existing node
 
@@ -492,16 +524,20 @@ Update `AGENTS.md`:
 so restricting port 22 to `tailscale0` would *not* lock the operator out. The
 operator has nevertheless chosen **not** to move the web ports to `tailscale0` —
 the node is behind home NAT with no global IPv6, so the exposure is LAN-only.
-- [ ] **Q2** — RTL: vendor 0.15.13 (5.1), bind-to-localhost-only and stay on 0.15.8, or drop RTL (5.2)?
+- [x] **Q2** — RTL: resolved by doing neither of the three options as written. `nixpkgs-unstable`
+      shipped 0.15.16, so RTL is unfrozen from upstream (5.1) rather than vendored or dropped.
 - [ ] **Q3** — Include the Alby Hub admin-macaroon → restricted-macaroon rotation (Phase 4 item 4)?
-- [ ] **Q4** — Track unreleased nixpkgs master for albyhub/tailscale (5.3/5.4), or wait for
-      `nixos-26.11`?
+- [x] **Q4** — answered for albyhub (1.23.0 from `nixpkgs-unstable`, 5.3) and tailscale (our own
+      `nixos-26.05` pin now carries 1.104.5). Still open for anything else that needs unstable.
 
 ---
 
 ## Appendix A — verification probes
 
 ### A.1 Current config (locked state)
+
+> Historical. For lnd, RTL and albyhub this probe is now **wrong by design**: it reads
+> `nix-bitcoin.pkgs` and `pkgs`, and both are bypassed by the overrides. Use **A.5** for those.
 
 ```bash
 nix eval --impure --json --expr '
@@ -565,6 +601,29 @@ endpoints; `<owner>/<repo>/security-advisories` and per-release fetches worked
 intermittently). nginx advisories live at <https://nginx.org/en/security_advisories.html>, not in
 the GitHub API.
 
+### A.5 What the node actually runs (post-override)
+
+A.1 answers "what is pinned". After the lnd/RTL/albyhub overrides that is a different question, so
+probe the units themselves:
+
+```bash
+nix eval --impure --json --expr '
+let f = builtins.getFlake (toString ./.);
+    c = f.nixosConfigurations.nixbit.config;
+    p = f.nixosConfigurations.nixbit.pkgs;
+in {
+  lnd     = c.services.lnd.package.version;              # 0.21.6-beta
+  rtl     = c.systemd.services.rtl.serviceConfig.ExecStart;   # …/rtl-0.15.16/bin/rtl
+  albyhub = c.systemd.services.albyhub.serviceConfig.ExecStart;
+  bitcoin = c.services.bitcoind.package.version;         # 32.1
+  bypinned = p.albyhub.version;                          # 1.22.2 — NOT what runs
+}'
+```
+
+`rtl` and `albyhub` return store paths on purpose: they name the derivation the unit executes, so
+a stale `nix-bitcoin.pkgs` pin cannot mask a failed override. `bypinned` is included as a
+deliberate example of the trap — it is 1.22.2 while the service runs 1.23.0.
+
 ## Execution log (2026-10-08)
 
 ### Shipped
@@ -592,6 +651,39 @@ satisfied, then `nix-collect-garbage`.
 
 Backup: `/mnt/data/pre-upgrade-20261008-073731` (297M — secrets, albyhub DB,
 mariadb datadir, lnd channel backup, state snapshots).
+
+### Wave 2 — unfreezing lnd and RTL (2026-11-08/09)
+
+| Commit | Item | Change |
+|---|---|---|
+| `3bea453` | — | `flake.lock`: bump both nixpkgs inputs to 2026-11-08 |
+| `b24c045` | 5.1 (first attempt) | Vendor RTL **0.15.13** (`pkgs/rtl.nix` + `fetch-node-modules.nix` + `standalone-rtl.nix`) to close GHSA-wj92-jhwh-85j5 |
+| `9340a4e` | 5.3 | albyhub **1.23.0** via a second, deliberately narrow `nixpkgs-unstable` input |
+| `020b64d` | 5.1 + 5.7 | **Delete `pkgs/`** and take RTL **0.15.16** + lnd **0.21.6-beta** from `nixpkgs-unstable` instead |
+
+The vendored RTL build lived for one commit. `nixpkgs-unstable` shipped 0.15.16 before the vendored
+0.15.13 was even old, so the whole `fetchNodeModules` machinery became dead weight and was removed.
+Both overrides now come from the same input, and `services.lnd.package` does the lnd half (see the
+gotcha in section 8).
+
+Measured on the evaluated configuration, 2026-11-09 (not copied from release notes):
+
+```
+bitcoind 32.1        lnd 0.21.6-beta   electrs 0.11.0   rtl 0.15.16
+mempool-backend 3.2.1   albyhub 1.23.0   nginx 1.30.6   tor 0.4.9.16
+mariadb 11.4.13      tailscale 1.104.5   kernel 6.18.62   nixos 26.05.20261108.ac588ef
+```
+
+Two measurement traps worth knowing, because both produce a **wrong but plausible** answer:
+
+- **`pkgs.albyhub` is 1.22.2 and is not what runs.** The unit uses `lib.getExe albyhubUnstable`
+  (1.23.0). Probing `pkgs.albyhub` reports the stable pin and looks like the upgrade silently
+  failed.
+- **`config.nix-bitcoin.pkgs.lnd` is still 0.21.1-beta and is not what runs** either — same reason.
+  `services.lnd.package` is 0.21.6-beta.
+
+The probes in Appendix A.1 read `nix-bitcoin.pkgs.*`, so they are now blind to both overrides. Use
+A.5 (in Appendix A above) when the question is "what does this node actually run".
 
 ### Corrections to this plan
 

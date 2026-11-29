@@ -75,9 +75,64 @@ nix run nixpkgs#alejandra -- --check flake.nix configuration.nix
 ```
 
 ### Remote deployment (build locally, push to nixbit)
-`cody` is a nix trusted-user on nixbit, so closures can be pushed without root.
-Resolve the store path explicitly rather than relying on the `./result`
-symlink, so a stale build output cannot be pushed by accident:
+One command: build on this machine, copy the closure to nixbit, activate it there.
+
+```bash
+nixos-rebuild switch --flake .#nixbit \
+  --target-host cody@nixbit \
+  --sudo
+```
+
+Same shape as the deploy documented in the sibling ../nixos-hermes
+(`hosts/hermes` deploy: `nixos-rebuild switch --flake .#hermes --target-host
+cody@<VM_IP> --elevate=sudo`) — the elevation flag differs, see the table below.
+Two flags earn their keep:
+
+- `--target-host cody@nixbit` — `cody` is a nix trusted-user there, so the
+  closure is copied without root, and activation runs on the target rather than
+  here.
+- `--sudo` — prefix the activation command with `sudo` on the target, since
+  `cody` is not root.
+
+**Do not add `--build-host localhost`.** It makes nixos-rebuild treat localhost
+as a *remote* build host and SSH to it, which fails with
+`Host key verification failed`. Building locally is already the default when
+`--target-host` is set.
+
+**The elevation flag is version-dependent, because `nixos-rebuild` re-execs
+itself to the version from the flake's own nixpkgs before building.** What you
+type can be accepted on one machine and rejected on another:
+
+| Flake | nixpkgs pin | Flag |
+|---|---|---|
+| this one (`nix-bitcoin`) | `nixos-26.05` | `--sudo` |
+| `nixos-hermes` | `nixos-unstable` | `--elevate=sudo` |
+
+`--use-remote-sudo` works on both but prints a deprecation warning on both.
+If a flag reads as "unrecognized" while `nixos-rebuild --help` lists it, you are
+looking at a different binary than the one that will run — the re-exec swaps it
+before argument parsing. Check the flake's pin, not the machine's shell.
+
+**Why sudo works with no prompt:** `security.sudo.wheelNeedsPassword = false` in
+`configuration.nix`, matching hermes (`hosts/hermes/configuration.nix:39`).
+
+A narrow sudoers allowlist is *not* an option for this workflow, and it is worth
+knowing why before someone tries again. `nixos-rebuild --target-host` runs the
+privileged step as:
+
+```
+sudo /bin/sh -c 'exec env -i PATH="${PATH-}" "$@"' sh <command>
+```
+
+(nixos-rebuild-ng, `process.py:144-165`). sudo is asked to authorize `/bin/sh`;
+the real command is merely an argument to `-c`. Rules for `nix-env`,
+`systemd-run`, or `switch-to-configuration` are never consulted, and sudoers
+wildcards match the caller-controlled `-c` script text, so any pattern that
+permits this wrapper permits an arbitrary root shell. See the blast-radius note
+in `configuration.nix`.
+
+The manual three-step form is still useful when you want the store path in hand,
+or to copy a closure without activating it:
 
 ```bash
 # Build (--no-link skips creating ./result; --print-out-paths gives us the
