@@ -134,16 +134,57 @@ in {
   # ---------------------------------------------------------------------------
   # Passwordless sudo for agents
   # ---------------------------------------------------------------------------
-  # Lets an automated agent deploy to this node without an interactive password,
-  # while still requiring a password for everything else. Declared here rather
-  # than hand-edited into /etc/sudoers.d so the grant is part of the closure,
-  # survives rebuilds, and is revoked by removing this block.
+  # Lets an automated agent deploy to this node without an interactive password.
+  # Declared here rather than hand-edited into /etc/sudoers.d so the grant is
+  # part of the closure, survives rebuilds, and is revoked by removing this block.
   #
-  # SECURITY: any grant that permits deploying is effectively root. Activating a
-  # closure runs that closure's code as root, and `cody` is in
-  # nix.settings.trusted-users, so it can build a closure containing anything.
-  # Scoping does not make deploying safe; it only limits non-deploy commands.
-  # Treat this account as root-equivalent.
+  # SECURITY — BLAST RADIUS, read before changing:
+  # This is a blanket passwordless root grant for every member of `wheel`, which
+  # on this node is exactly one account: `cody`. Anyone who authenticates as
+  # cody can run ANY command as ANY user with no password. This matches the
+  # sibling ../nixos-hermes (hosts/hermes/configuration.nix:39), which is how
+  # both machines are deployed remotely.
+  #
+  # It is not a new ceiling. `cody` was already root-equivalent under the
+  # narrower allowlist that stood here before: `nix.settings.trusted-users`
+  # contains cody, so it can build a closure containing anything, and the
+  # `switch-to-configuration` grant let it activate that closure as root. What
+  # changed is the ceiling is no longer "a NixOS closure" — it is "anything",
+  # including edits to /etc that bypass Nix entirely.
+  #
+  # Why the narrow allowlist could not be kept: remote activation cannot be
+  # scoped at all. `nixos-rebuild --target-host` runs the privileged step as
+  # `sudo /bin/sh -c 'exec env -i … "$@"' sh <command>` (nixos-rebuild-ng,
+  # process.py:144-165), so sudo is asked to authorize `/bin/sh` and never sees
+  # the real command — a rule for `nix-env`, `systemd-run` or
+  # `switch-to-configuration` is never consulted. Any rule permitting that
+  # wrapper permits an arbitrary root shell: sudoers wildcards match the
+  # caller-controlled `-c` script text, so a "scoped" pattern such as
+  # `/bin/sh -c * sh nix-env …` matches `sudo /bin/sh -c 'anything at all' …`.
+  # There is no scoped formulation. Hence blanket, matching hermes.
+  #
+  # What actually protects this node instead:
+  #   - SSH is key-only (PasswordAuthentication and KbdInteractiveAuthentication
+  #     are both false, PermitRootLogin is no), so reaching root requires one of
+  #     the 5 private keys in /home/cody/.ssh/authorized_keys.
+  #   - sshd binds 0.0.0.0:22, and the firewall opens 22 on every interface, so
+  #     the network boundary is the LAN (192.168.86.0/24) plus the tailnet
+  #     (100.64.0.0/10). There is no global IPv6 address on this host (the only
+  #     scope-global one is Tailscale's fd7a: ULA) and no public IPv4; it is
+  #     NAT'd. Whether the router forwards external 22 to 192.168.86.16 is NOT
+  #     verifiable from the node — check there if this grant ever feels too
+  #     broad.
+  #   - Note the tailnet is not only these owner's devices: `pixel-8` is on a
+  #     different tailnet account (johnsonfam4404@) and default Tailscale ACLs
+  #     let tailnet devices reach each other. A family device is inside this
+  #     boundary.
+  security.sudo.wheelNeedsPassword = false;
+
+  # NOTE: the explicit NOPASSWD list below is now REDUNDANT for cody, which is
+  # in wheel and covered by wheelNeedsPassword = false above. It is kept only so
+  # the narrow grants stay visible in one place and remain correct if
+  # wheelNeedsPassword is ever set back to true. It is no longer a security
+  # boundary — do not read it as one.
   #
   # Written with the structured `extraRules` form rather than raw
   # `extraConfig` text so a typo is a type error at eval time instead of a
