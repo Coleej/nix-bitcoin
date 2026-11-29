@@ -201,7 +201,73 @@
             services.rtl = {
               enable = true;
               dataDir = "/mnt/data/rtl";
-              nodes.lnd.enable = true;
+              nodes.lnd = {
+                enable = true;
+                # Block/tx explorer. RTL defaults to https://mempool.space when
+                # this is unset, which sends every fee-rate lookup and tx
+                # detail fetch to a third party. mempool runs on this same
+                # host (port 8080), so point it there instead.
+                #
+                # Merged into the node's `Settings` block by nix-bitcoin
+                # (modules/rtl.nix:118-139); RTL rewrites `Settings` to
+                # `settings` when it loads the file, and reads it from there
+                # (backend/utils/config.js:298).
+                #
+                # Loopback is correct for RTL's own outbound calls — the
+                # recommended-fee and /api/tx endpoints it fetches server-side
+                # (backend/controllers/shared/RTLConf.js:71,94). The clickable
+                # explorer links in the UI are opened by the browser
+                # (window.open), so they resolve against the CLIENT's machine,
+                # not this node. Switch this to the Tailscale address
+                # (http://100.94.170.33:8080) if those links should open.
+                #
+                # Two limits on what this buys, verified against 0.15.16:
+                #   - RTL still calls mempool.space whenever the configured
+                #     explorer errors: the fallback URL is hardcoded, not
+                #     derived from this setting (RTLConf.js:77-78,100-101).
+                #     So this stops routine lookups leaking, not all of them.
+                #   - config.js:298 lets an env var BLOCK_EXPLORER_URL override
+                #     this value outright. nix-bitcoin's unit does not set it,
+                #     so the Nix value wins today; do not add one later.
+                extraConfig.Settings.blockExplorerUrl = "http://127.0.0.1:8080";
+
+                # Theme. Set here in Nix because nix-bitcoin regenerates
+                # RTL-Config.json from scratch on every service start
+                # (ExecStartPre=rtl-setup-config), so anything chosen in RTL's
+                # own settings UI is reverted on the next restart. That is also
+                # why nix-bitcoin's `nightTheme` option is not used: it writes
+                # the uppercase id "NIGHT" (modules/rtl.nix:125), which does
+                # not match any CSS rule.
+                #
+                # These must be LOWERCASE. RTL passes the value straight
+                # through — backend/utils/config.js:261-262 applies no
+                # validation — and the frontend appends it verbatim as a class
+                # on #rtl-container (ngClass bound to
+                # selNode.settings.themeColor / themeMode). The stylesheet
+                # only defines lowercase selectors, e.g.
+                # `.rtl-container.blue.night`, and HTML class matching is
+                # case-sensitive, so "BLUE"/"NIGHT" would silently style
+                # nothing. Verified against the stylesheet shipped by 0.15.16:
+                # `.rtl-container.blue.day` and `.rtl-container.blue.night` are
+                # both present, with zero uppercase occurrences of either value.
+                #
+                # "blue" is a real theme but is NOT in RTL's settings UI
+                # picker, which offers only PURPLE/TEAL/INDIGO/PINK/YELLOW
+                # (frontend themes list; still true in 0.15.16, as is a
+                # `green` theme with full CSS that the picker also omits). The
+                # CSS is complete for blue, it is just not offered as a
+                # button. Consequence: the theme applies, but the colour swatch
+                # in RTL's settings dialog shows nothing selected.
+                #
+                # Unlike blockExplorerUrl above, themeColor/themeMode ARE
+                # writable from the UI (they are on RTLConf.js:27's allowlist),
+                # so picking a colour there overwrites this until the next
+                # service restart regenerates RTL-Config.json.
+                extraConfig.Settings = {
+                  themeColor = "blue";
+                  themeMode = "night";
+                };
+              };
               address = "0.0.0.0";
               port = 3000;
             };
