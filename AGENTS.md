@@ -21,6 +21,7 @@ Flake-based NixOS system configuration using [nix-bitcoin](https://github.com/fo
 nix-bitcoin-flake/
 ├── flake.nix                  # Flake inputs + nixosSystem output builder
 ├── configuration.nix         # User NixOS config ( imports hardware-configuration.nix)
+├── i2pd-compat.nix            # Temporary i2pd option shim for 26.11 (see below)
 ├── hardware-configuration.nix # Auto-generated hardware config (do not edit)
 ├── flake.lock               # Locked dependencies
 ├── docs/dev/                 # Implementation plans
@@ -46,9 +47,10 @@ nix eval .#nixosConfigurations.nixbit.config.system.build.toplevel
 # Evaluate a specific option
 nix eval .#nixosConfigurations.nixbit.config.services.bitcoind --json
 
-# Package versions actually shipped by each service: bitcoin/lnd/electrs/rtl/
-# mempool come from config.nix-bitcoin.pkgs (nix-bitcoin pins some of them),
-# everything else from pkgs.
+# Package versions actually shipped by each service: bitcoind/electrs and the
+# rest come from config.nix-bitcoin.pkgs (nix-bitcoin inherits most of them
+# from our nixpkgs), lnd comes from services.lnd.package (nixpkgs), rtl comes
+# from our nixpkgs via the ExecStart override, and everything else from pkgs.
 nix eval --impure --json --expr '
 let c = builtins.getFlake (toString ./.);
     nbp = c.nixosConfigurations.nixbit.config.nix-bitcoin.pkgs;
@@ -105,7 +107,7 @@ type can be accepted on one machine and rejected on another:
 
 | Flake | nixpkgs pin | Flag |
 |---|---|---|
-| this one (`nix-bitcoin`) | `nixos-26.05` | `--sudo` |
+| this one (`nix-bitcoin`) | `nixos-26.11` | `--sudo` (alias for `--elevate=sudo`, verified in 26.11's nixos-rebuild-ng) |
 | `nixos-hermes` | `nixos-unstable` | `--elevate=sudo` |
 
 `--use-remote-sudo` works on both but prints a deprecation warning on both.
@@ -208,13 +210,15 @@ nix flake metadata .
 
 - **Flakes-first**: Always use flakes. No channels or niv.
 - **Do not re-pin nixpkgs to nix-bitcoin.** `inputs.nixpkgs.url` intentionally
-  points at `github:NixOS/nixpkgs/nixos-26.05` instead of following
+  points at `github:NixOS/nixpkgs/nixos-26.11` instead of following
   `nix-bitcoin/nixpkgs`, because nix-bitcoin is archived and its pin is frozen
   at a 2026-08-09 revision. Following it would silently stop this machine from
   receiving kernel, nginx, tor, tailscale and mariadb security backports.
-  nix-bitcoin's overlay still pins the bitcoin-stack packages it owns and pulls
-  lnd from its own frozen `nixpkgs-unstable`, so nothing else changes. Bump the
-  explicit branch when `nixos-26.11` is cut.
+  nix-bitcoin's `pkgs/pinned.nix` inherits `bitcoin`, `bitcoind`, `electrs`,
+  `clightning` and `elementsd` from **our** pkgs; only `lnd`, `fulcrum`,
+  `clboss`, `lightning-loop` and `bitcoind-knots` come from nix-bitcoin's own
+  frozen `pkgsUnstable`. nixos-26.11 was cut early Dec 2026 (26.05 EOL
+  2026-12-31); bump to the next stable branch when it is cut.
 - **Template structure**: Edit `flake.nix` for flake settings, `configuration.nix` for system config.
 - **Hardware config**: Never edit `hardware-configuration.nix` manually — regenerate with `nixos-generate-config`.
 - **State version**: Set `stateVersion` to the NixOS release (e.g., `"25.11"`).
@@ -256,21 +260,49 @@ nix flake metadata .
 - **Presets**: Optionally use `nix-bitcoin modules/presets/secure-node.nix` for enhanced security.
 - **Testing**: Run `nixos-rebuild test` in a VM before production deployments.
 
-### Packages frozen at nix-bitcoin's last release
+### Packages inherited from / frozen at nix-bitcoin's last release
 
 nix-bitcoin is archived, so the packages it pins in `config.nix-bitcoin.pkgs`
-do not move with `nix flake update`. Status as of 2026-11-09:
+do not move with `nix flake update`. `pkgs/pinned.nix` inherits `bitcoin`,
+`bitcoind`, `electrs`, `clightning` and `elementsd` from our nixpkgs, so those
+follow the branch; only `lnd`, `fulcrum`, `clboss`, `lightning-loop` and
+`bitcoind-knots` come from nix-bitcoin's own frozen `pkgsUnstable`. Status as
+of 2026-12-15 (on `nixos-26.11`, one nixpkgs input, no `nixpkgs-unstable`):
 
 | Service | Version | Latest upstream | Status |
 |---|---|---|---|
-| bitcoind | 32.1 | 32.1 | Frozen pin, but already matches both our stable and unstable nixpkgs — nothing to do |
-| lnd | 0.21.6-beta | 0.21.6-beta | **Unfrozen.** `services.lnd.package = lndUnstable` (from our `nixpkgs-unstable` input) in flake.nix. 0.21.6 mitigates CVE-2026-98432 (MPTCP use-after-free); no DB migrations |
-| rtl | 0.15.16 | 0.15.16 | **Unfrozen.** No `package` option in nix-bitcoin's module, so ExecStart is overridden with `lib.mkForce` to nixpkgs-unstable's `rtl` (mainProgram `rtl`). The former vendored build (`pkgs/rtl.nix`, `pkgs/fetch-node-modules.nix`, `pkgs/standalone-rtl.nix`) was deleted once unstable shipped 0.15.16 |
-| electrs | 0.11.0 | 0.12.0 | **Deliberately frozen.** 0.12.0 switches to bindex: it requires Bitcoin Core ≥ 31 with `-rest=1` (we run RPC only), speaks to bitcoind over REST instead of RPC (nix-bitcoin's ExecStart args don't fit), and uses a new index format that forces a full reindex — hours of Electrum downtime for mempool/Sparrow. Treat as its own planned change with maintenance downtime |
-| mempool | 3.2.1 | 3.3.1 | Frozen — NAPI/rust-gbt build, not vendorable, no `package` option |
+| bitcoind | 32.1 | 32.1 | Inherited from our nixpkgs — matches stable |
+| lnd | 0.21.8-beta | 0.21.8-beta | Overridden via `services.lnd.package = lnd` (from 26.11); nix-bitcoin's own pin is stuck at 0.21.1-beta. No DB migrations |
+| rtl | 0.15.17 | 0.15.17 | Overridden from 26.11. No `package` option in nix-bitcoin's module, so `ExecStart` is overridden with `lib.mkForce` (mainProgram `rtl`). The former vendored build (`pkgs/rtl.nix`, `pkgs/fetch-node-modules.nix`, `pkgs/standalone-rtl.nix`) was deleted |
+| electrs | 0.12.1 | 0.12.1 | Inherited from our nixpkgs since 26.11 (the earlier "frozen" state was our 26.05 branch choice, not nix-bitcoin). 0.12 uses bindex over bitcoind REST (`rest=1`) and dropped `--daemon-p2p-addr`; nix-bitcoin's ExecStart is overridden with `lib.mkForce`. 0.12's index format forced a full mainnet reindex |
+| mempool | 3.2.1 | 3.3.1 | Source-built from nix-bitcoin's `pkgs/mempool/` — mempool is not packaged in nixpkgs, so `services.mempool.package` exists but does not help |
+| albyhub | 1.23.0 | 1.23.0 | From 26.11 with the Go 1.26 + sqlite override at the top of `flake.nix` (see below) |
 
-`albyhub`, `nginx`, `tor`, `mariadb`, `tailscale` and the base OS all come
-from our own `nixpkgs` input and track `nixos-26.05` normally.
+`nginx`, `tor`, `mariadb`, `tailscale`, `albyhub` and the base OS all come
+from our own `nixpkgs` input and track `nixos-26.11` normally.
+
+### Workarounds carried for nixpkgs 26.11
+
+- **`i2pd-compat.nix`** — nix-bitcoin v0.0.139 references the pre-26.11 option
+  tree `services.i2pd.proto.sam.*` unconditionally even though i2pd is disabled
+  (`services.bitcoind.i2p = false`, `nix-bitcoin.netns-isolation.enable =
+  false`), and 26.11 rewrote i2pd around `services.i2pd.settings`. The shim
+  re-exposes those options and forwards them to `settings.sam`. Only option
+  resolution matters while i2pd stays disabled; if i2p is ever enabled,
+  re-check the ini mapping against the new module.
+- **albyhub override** — 1.23.0 fails to build on 26.11 with Go 1.27.4 (Rust
+  static archive LTO sections in `#cgo LDFLAGS`, golang/go#83126, plus
+  `http2.TrailerPrefix` undefined in grpc) and `bark-ffi-go` is missing
+  `sqlite` after nixpkgs removed implicit sqlite linkage (#570940). The
+  override builds with `go_1_26` and injects `sqlite` for `bark-ffi-go`.
+  Shrink/remove it once nixpkgs fixes both.
+- **electrs `ExecStart` override + `rest=1`** — see table above; `rest=1` is
+  in `services.bitcoind.extraConfig` in `flake.nix`. Note 0.12 does not migrate
+  a 0.11 DB (panics with `Unsupported DB format (0 < 1)`); the old DB must be
+  deleted before starting it fresh.
+- **rtl `ExecStart` override** — see table above.
+- **Version table / cadence** — `nixos-26.05` reached EOL 2026-12-31;
+  `nixos-26.11` was cut early Dec 2026 and is the current pin.
 
 ### Alby Hub (no upstream module)
 

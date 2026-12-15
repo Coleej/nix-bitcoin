@@ -159,7 +159,11 @@ binary and its CLI args. Verified against `electrs --help` on 0.12.1:
 - 0.12 uses the bitcoind **REST** API: `rest=1` must be enabled on bitcoind
   (upgrading.md requires Bitcoin Core ≥ 31; we run 32.1).
 - Index format changed (RocksDB / bindex) → **full mainnet reindex** (~980k blocks).
-  Auto-reindex is the default (`--no-auto-reindex` disables it).
+  Auto-reindex is the default (`--no-auto-reindex` disables it), **but an existing
+  0.11 DB is not migrated**: 0.12 panics at startup with `Unsupported DB format
+  (0 < 1) - please reindex!` (bindex db.rs:84). The old DB dirs
+  (`/mnt/data/electrs/bitcoin` and `/mnt/data/electrs/electrs`) must be deleted
+  by hand before 0.12 will start.
 - `auth = "user:pass"` in `electrs.toml` is still supported, so nix-bitcoin's
   `ExecStartPre` (writes `electrs.toml` in `WorkingDirectory` = `dataDir`) keeps working.
 - `--daemon-dir`, `--daemon-rpc-addr`, `--electrum-rpc-addr`, `--monitoring-addr`,
@@ -190,6 +194,11 @@ systemd.services.electrs.serviceConfig.ExecStart = lib.mkForce ''
 ---
 
 ## 4. Steps
+
+> **Executed 2026-12-15 — see §9.** One finding not predicted in §3.3: electrs 0.12
+> does **not** auto-reindex an existing 0.11 DB. It panics at startup with
+> `Unsupported DB format (0 < 1) - please reindex!` (bindex db.rs:84), so both old
+> DB directories had to be removed before it would start fresh.
 
 ### Phase 1 — repo edits (~1 h)
 
@@ -418,15 +427,39 @@ These are wrong today and should be fixed in the same change:
 
 ## 9. Execution log
 
-_(to be filled in during the migration)_
+Executed 2026-12-15 (started ~08:15 CST).
 
-- [ ] Phase 1 — repo edits + lock update
-- [ ] Phase 2 — local toplevel build
-- [ ] Phase 3 — push + deploy + reboot + reindex started
-- [ ] Phase 4 — verification (next morning)
-- [ ] Docs/AGENTS corrections
-- [ ] Commit + worktree cleanup
+- [x] Phase 1 — repo edits + lock update. Lock updated to `nixos-26.11` rev
+      `58ac2f0e900fb9d4929b18f4e4c5864aeabeb978` (2026-12-14); `nixpkgs-unstable`
+      removed. Verified versions: lnd 0.21.8-beta, electrs 0.12.1, rtl 0.15.17,
+      kernel 6.18.67, systemd 262.2.
+- [x] Phase 2 — local toplevel build
+      `/nix/store/lihb90m451av6847a8w22f1xdqvj912m-nixos-system-nixbit-26.11.20261214.58ac2f0`
+      (built albyhub override + mempool locally; other drvs substituted).
+- [x] Phase 3 — pushed + deployed + rebooted. First `switch` activated but
+      `electrs.service` exited 101: `Unsupported DB format (0 < 1) - please
+      reindex!`. Stopped electrs and removed **both** old DB dirs:
+      `/mnt/data/electrs/electrs` (35G) and `/mnt/data/electrs/bitcoin` (62G);
+      `/mnt/data` dropped to 15G used / 266G free. Rebooted into 26.11
+      (kernel 6.18.67); all services active, electrs started fresh indexing.
+      Stopped `mempool` after reboot to free RAM (~7.0Gi available), left
+      stopped for the reindex.
+- [ ] Phase 4 — verification (pending next morning; reindex in progress:
+      at 09:22 CST ~46 ms/block, estimate ~12 h, ETA evening/morning)
+  - [x] `nixos-version` 26.11.20261214.58ac2f0 (Zokor), `uname -r` 6.18.67
+  - [x] `systemctl --failed` empty; bitcoind/lnd/electrs/rtl/albyhub/mysql/tor/nginx active
+  - [ ] electrs at chain tip (reindex running)
+  - [ ] `sudo agentsystemctl start mempool` + web UI / API check
+  - [ ] lnd synced (`lncli getinfo`), albyhub UI :8082, rtl :3000
+  - [ ] re-check `/mnt/data/electrs` (only new DB), `df -h /mnt/bitcoind-chain` (35G free)
+  - [ ] `journalctl -p err -b` clean
+- [x] Docs/AGENTS corrections
+- [x] Commit
+- [x] Worktree cleanup (none present in `git worktree list`)
 
 | When | What | Result |
 |---|---|---|
-| | | |
+| 2026-12-15 08:15 CST | Phase 1 edits + `nix flake update nixpkgs` | lock 26.11 rev 58ac2f0e, unstable removed |
+| 2026-12-15 08:55 CST | `nix build` toplevel | success (albyhub compiled locally) |
+| 2026-12-15 09:19 CST | `nixos-rebuild switch --target-host cody@nixbit --sudo` | activated 26.11, all units started except electrs (exit 101 DB format) |
+| 2026-12-15 09:21 CST | removed old DB dirs, rebooted, stopped mempool | 26.11 + 6.18.67 up; electrs reindexing from 0 |

@@ -10,50 +10,54 @@
 
   # nixpkgs deliberately does NOT follow nix-bitcoin. nix-bitcoin is archived
   # and its nixpkgs pin is frozen at a 2026-08-09 revision, which meant this
-  # node stopped receiving security backports for the whole base system. The
-  # bitcoin-stack packages are unaffected: nix-bitcoin's overlay still pins
-  # them (pkgs/pinned.nix) while taking everything else from our pkgs, and it
-  # pulls lnd/btcpayserver/fulcrum from its own frozen nixpkgs-unstable.
-  # Tracking the supported stable branch keeps getting kernel, nginx, tor,
-  # tailscale, mariadb and openssl fixes. Bump to nixos-26.11 when cut.
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-
-  # Second input, used for exactly three packages the stable branch cannot
-  # provide at the versions we need:
-  #   - albyhub:  nixos-26.05 carries 1.22.2, unstable carries 1.23.0.
-  #   - lnd:      unstable carries 0.21.6-beta (CVE-2026-98432 mitigation);
-  #               nix-bitcoin's own frozen nixpkgs-unstable is stuck at
-  #               0.21.1-beta, and services.lnd.package is the upstream-
-  #               supported override point.
-  #   - rtl:      unstable carries 0.15.16, newer than the 0.15.13 we used to
-  #               vendor; nix-bitcoin's own copy is frozen at 0.15.8.
-  # Nothing else is taken from here, so the rest of the system stays on the
-  # supported stable branch. Do not start pulling other packages from this —
-  # see the nixpkgs policy note in AGENTS.md.
-  inputs.nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  # node stopped receiving security backports for the whole base system.
+  # nix-bitcoin's overlay inherits most bitcoin-stack packages (bitcoin,
+  # bitcoind, electrs, clightning, elementsd) from our pkgs (pkgs/pinned.nix);
+  # only lnd, fulcrum, clboss, lightning-loop and bitcoind-knots come from its
+  # own frozen nixpkgs-unstable. Tracking the supported stable branch keeps
+  # getting kernel, nginx, tor, tailscale, mariadb and openssl fixes. Bumped
+  # from nixos-26.05 (EOL 2026-12-31) to nixos-26.11 (cut early Dec 2026);
+  # bump to nixos-26.11's successor when the next stable branch is cut.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs = {
     self,
     nixpkgs,
-    nixpkgs-unstable,
     nix-bitcoin,
     ...
   }: let
-    # Packages from nixpkgs-unstable. See that input's comment above: these
-    # exist solely because the stable branch is behind on exactly these
-    # packages (albyhub), or because nix-bitcoin's own frozen pins are
-    # behind (lnd, rtl).
-    inherit (nixpkgs-unstable.legacyPackages.x86_64-linux) albyhub lnd rtl;
+    nixpkgsPkgs = nixpkgs.legacyPackages.x86_64-linux;
+
+    # albyhub 1.23.0 fails to build on 26.11 for two independent reasons:
+    #   - Go 1.27.4 rejects Rust static archives with LTO sections in
+    #     `#cgo LDFLAGS` (golang/go#83126, FixPending) and breaks
+    #     `http2.TrailerPrefix` in grpc. 26.11 ships go_1_26; use that.
+    #   - `bark-ffi-go-0.2.3` is missing `sqlite` in its buildInputs after
+    #     nixpkgs removed implicit sqlite linkage from vendored Rust crates
+    #     (tracking issue #570940). Inject sqlite via the wrapped callPackage.
+    # Shrink this override once nixpkgs fixes bark-ffi-go and albyhub builds
+    # with Go 1.27 (or ships updated grpc/bark).
+    albyhub = nixpkgsPkgs.albyhub.override {
+      buildGoModule = nixpkgsPkgs.buildGoModule.override {
+        go = nixpkgsPkgs.go_1_26;
+      };
+      callPackage = path: args: let
+        pkg = nixpkgsPkgs.callPackage path args;
+      in
+        if builtins.match ".*bark-ffi-go.*" (toString path) != null
+        then pkg.overrideAttrs (o: {buildInputs = (o.buildInputs or []) ++ [nixpkgsPkgs.sqlite];})
+        else pkg;
+    };
   in {
     # `nix fmt` / `nix fmt --check` (AGENTS.md documents this command).
-    formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.alejandra;
+    formatter.x86_64-linux = nixpkgsPkgs.alejandra;
 
     nixosConfigurations.nixbit = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       specialArgs = {
-        albyhubUnstable = albyhub;
-        lndUnstable = lnd;
-        rtlUnstable = rtl;
+        inherit albyhub;
+        lnd = nixpkgsPkgs.lnd;
+        rtl = nixpkgsPkgs.rtl;
       };
       modules = [
         # nix-bitcoin service definitions and secret management
@@ -64,17 +68,19 @@
 
         # Hardware + base system (unchanged from the running VM)
         ./hardware-configuration.nix
+        ./i2pd-compat.nix
         ./configuration.nix
 
         # nix-bitcoin overlay — kept in a separate inline module so it is
-        # clearly separated from the general system config. `albyhubUnstable`,
-        # `lndUnstable` and `rtlUnstable` arrive via specialArgs from the
-        # nixpkgs-unstable input.
+        # clearly separated from the general system config. `albyhub`, `lnd`
+        # and `rtl` arrive via specialArgs; 26.11 provides all three (albyhub
+        # carries the Go 1.26 + sqlite override above).
         (
           {
-            albyhubUnstable,
-            lndUnstable,
-            rtlUnstable,
+            albyhub,
+            lnd,
+            rtl,
+            config,
             lib,
             ...
           }: {
@@ -112,6 +118,10 @@
                 # the Tailscale CGNAT range.
                 rpcbind=100.94.170.33
                 rpcallowip=100.64.0.0/10
+                # electrs 0.12 (carried by 26.11) reads blocks over bitcoind's
+                # REST API (bindex) instead of P2P; without rest=1 it cannot
+                # index. Needs Bitcoin Core >= 31 (we run 32.1).
+                rest=1
               '';
             };
 
@@ -138,14 +148,14 @@
               dataDir = "/mnt/data/lnd";
               port = 9735;
               restPort = 8081;
-              # LND 0.21.6-beta from nixpkgs-unstable (mitigates
-              # CVE-2026-98432, the MPTCP use-after-free, by disabling Go's
-              # default MPTCP listeners). nix-bitcoin is archived and its own
-              # nixpkgs-unstable pin is frozen at 0.21.1-beta, so this is the
-              # only way to ship the fix. services.lnd.package is the
-              # module's supported override point (ExecStart and lncli both
-              # come from it). No database migrations in this release.
-              package = lndUnstable;
+              # LND 0.21.8-beta carried by 26.11 (mitigates CVE-2026-98432,
+              # the MPTCP use-after-free, by disabling Go's default MPTCP
+              # listeners). nix-bitcoin is archived and its own frozen
+              # nixpkgs-unstable pin is stuck at 0.21.1-beta, so
+              # `services.lnd.package` stays the supported override point
+              # (ExecStart and lncli both come from it). No database
+              # migrations in this release.
+              package = lnd;
               # Needed to dial out to peers that only have an onion address
               # (roughly half the Lightning network). Inbound connections
               # over our own onion service work regardless of this setting.
@@ -176,6 +186,28 @@
               enable = true;
               dataDir = "/mnt/data/electrs";
             };
+
+            # electrs 0.12.1 (carried by 26.11; nix-bitcoin's pkgs/pinned.nix
+            # inherits electrs from our nixpkgs) replaced P2P block fetching
+            # with bindex over bitcoind's REST API and removed the
+            # `--daemon-p2p-addr` flag that nix-bitcoin's hardcoded ExecStart
+            # still passes, so the unit exits at startup. nix-bitcoin's
+            # electrs module has no package/extraArgs option for the full
+            # command, hence a targeted mkForce on ExecStart (same mechanism
+            # as RTL below); bitcoind's `rest=1` is above. The 0.12 index
+            # format differs (RocksDB/bindex), so the first start triggers a
+            # full mainnet reindex (`--no-auto-reindex` is what disables it).
+            systemd.services.electrs.serviceConfig.ExecStart = lib.mkForce ''
+              ${config.nix-bitcoin.pkgs.electrs}/bin/electrs \
+              --log-filters=INFO \
+              --network=${config.services.bitcoind.makeNetworkName "bitcoin" "regtest"} \
+              --db-dir='${config.services.electrs.dataDir}' \
+              --daemon-dir='${config.services.bitcoind.dataDir}' \
+              --electrum-rpc-addr=${config.services.electrs.address}:${toString config.services.electrs.port} \
+              --monitoring-addr=${config.services.electrs.address}:${toString config.services.electrs.monitoringPort} \
+              --daemon-rpc-addr=${config.nix-bitcoin.lib.addressWithPort config.services.bitcoind.rpc.address config.services.bitcoind.rpc.port} \
+              ${config.services.electrs.extraArgs}
+            '';
 
             # ---------------------------------------------------------------------------
             # Web explorers and management interfaces
@@ -272,14 +304,14 @@
               port = 3000;
             };
 
-            # Swap in RTL 0.15.16 from nixpkgs-unstable. nix-bitcoin's rtl
-            # module hardcodes its own (archived, frozen at 0.15.8) package in
-            # ExecStart and offers no package option, so a targeted mkForce on
-            # ExecStart is the override mechanism. It beats nix-bitcoin's
-            # definition of that single key while leaving the rest of its unit
-            # intact (hardening, ExecStartPre macaroon installs, User,
+            # RTL 0.15.17 is carried by 26.11 itself now. nix-bitcoin's rtl
+            # module still hardcodes its own frozen package in ExecStart and
+            # offers no package option, so a targeted mkForce on ExecStart is
+            # the override mechanism. It beats nix-bitcoin's definition of
+            # that single key while leaving the rest of its unit intact
+            # (hardening, ExecStartPre macaroon installs, User,
             # WorkingDirectory).
-            systemd.services.rtl.serviceConfig.ExecStart = lib.mkForce "${rtlUnstable}/bin/rtl";
+            systemd.services.rtl.serviceConfig.ExecStart = lib.mkForce "${rtl}/bin/rtl";
 
             # ---------------------------------------------------------------------------
             # Liquid sidechain (disabled - saves ~2-4GB RAM)
@@ -295,8 +327,9 @@
             # module" was closed unmerged, and nix-bitcoin is now archived), so
             # this unit stays hand-rolled. It runs as `cody` rather than a system
             # user because the LND macaroon it reads lives in the user's data dir.
-            # The binary comes from nixpkgs-unstable (1.23.0) since the stable
-            # branch is still on 1.22.2 — see the input comment at the top.
+            # The binary is taken from 26.11 (1.23.0), via the override at the
+            # top of flake.nix (Go 1.26 + sqlite on bark-ffi-go) until
+            # nixpkgs fixes it.
             # ---------------------------------------------------------------------------
             systemd.services.albyhub = {
               description = "Alby Hub — Nostr Wallet Connect server for LND";
@@ -312,7 +345,7 @@
                 XDG_DATA_HOME = "/mnt/data/albyhub";
               };
               serviceConfig = {
-                ExecStart = "${lib.getExe albyhubUnstable}";
+                ExecStart = "${lib.getExe albyhub}";
                 User = "cody";
                 WorkingDirectory = "/mnt/data/albyhub";
                 # Required because ProtectSystem=strict below remounts the whole

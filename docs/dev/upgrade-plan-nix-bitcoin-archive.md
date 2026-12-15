@@ -453,7 +453,7 @@ nix-bitcoin is dead, so these cannot be fixed by upstream. Ordered by value.
 | 5.3 | ~~albyhub 1.22.2 → 1.23.0+~~ **DONE** | `nixpkgs-unstable` input feeds `specialArgs.albyhubUnstable`, and the hand-rolled unit uses `lib.getExe albyhubUnstable`. `pkgs.albyhub` (stable, 1.22.2) is now unused | Done |
 | 5.4 | tailscale → 1.104.x | No longer needs an override: our own `nixpkgs` input already ships 1.104.5 (was 1.98.10 when this plan was written) | Done via Phase 2 |
 | 5.5 | mempool 3.2.1 → 3.3.1 | **Not realistically vendorable** (NAPI + rust-gbt backend build). Accept 3.2.1; Phase 4 makes it tailnet-only; no advisories | Accepted |
-| 5.6 | electrs 0.11.0 → 0.12.0 | **Deliberately frozen, do not bump casually.** 0.12.0 switches to bindex: it wants Bitcoin Core ≥ 31 with `-rest=1`, talks REST instead of RPC (nix-bitcoin's ExecStart args don't fit), and forces a full index rebuild — hours of Electrum downtime for mempool and Sparrow | Accepted; treat as its own planned change with a downtime window |
+| 5.6 | ~~electrs 0.11.0 → 0.12.0~~ **electrs 0.12.1 — DONE** | Unfrozen by the 26.11 bump (`pkgs/pinned.nix` inherits electrs from our nixpkgs, so it was never frozen by nix-bitcoin — the 0.11.0 pin was our 26.05 branch). 0.12 uses bindex over bitcoind REST (`rest=1`) and dropped `--daemon-p2p-addr`, so `ExecStart` is `lib.mkForce`d; the new index format forced a full mainnet reindex. See `docs/dev/upgrade-plan-26.11-electrs-0.12.md` | Done |
 | 5.7 | ~~lnd 0.21.1 → 0.21.4~~ **lnd 0.21.6-beta — DONE** | `services.lnd.package = lndUnstable` (0.21.6-beta, from `nixpkgs-unstable`). 0.21.6 mitigates **CVE-2026-98432** (MPTCP listener use-after-free). No DB migrations | Done |
 | 5.8 | Community fork | `ostermayer/nix-bitcoin` has weekly pin bumps + hardening work, but it is a 0-star personal fork — a supply-chain decision, not a technical one. `bitcoin-nix/nix-bitcoin` and others are unmodified forks | Avoid unless the owner opts in |
 
@@ -528,7 +528,10 @@ the node is behind home NAT with no global IPv6, so the exposure is LAN-only.
       shipped 0.15.16, so RTL is unfrozen from upstream (5.1) rather than vendored or dropped.
 - [ ] **Q3** — Include the Alby Hub admin-macaroon → restricted-macaroon rotation (Phase 4 item 4)?
 - [x] **Q4** — answered for albyhub (1.23.0 from `nixpkgs-unstable`, 5.3) and tailscale (our own
-      `nixos-26.05` pin now carries 1.104.5). Still open for anything else that needs unstable.
+      `nixos-26.05` pin now carries 1.104.5). **Resolved 2026-12-15:** moved to `nixos-26.11`
+      (`docs/dev/upgrade-plan-26.11-electrs-0.12.md`), which carries albyhub 1.23.0, lnd
+      0.21.8-beta and rtl 0.15.17; the `nixpkgs-unstable` input was deleted. Albyhub needed a
+      Go 1.26 + `sqlite`-on-`bark-ffi-go` override until nixpkgs fixes its build.
 
 ---
 
