@@ -239,26 +239,68 @@ nix build --no-link --print-out-paths \
 
 ### Phase 3 — deploy (schedule the evening; reindex runs overnight)
 
-_Note: `cody` currently has `(ALL : ALL) SETENV: NOPASSWD: ALL` in addition to the
-narrow command rules (`sudo -n -l` on nixbit), so plain `sudo systemctl stop mempool`,
-`sudo reboot`, `sudo du`, `sudo rm` etc. all work non-interactively. This is the
-pre-existing "effectively root" grant documented in AGENTS.md — do not widen it further._
+One command builds locally, copies the closure to nixbit and activates it there
+(see AGENTS.md "Remote deployment"):
 
-1. Stop mempool first to free ~2 GiB RAM (it holds ~2 GiB RSS; the box has 7.9 GiB
-   total with 1.8 GiB swap already in use):
-   `ssh cody@nixbit 'sudo systemctl stop mempool'`
-   (optional) record the current index size and free space before starting:
-   `ssh cody@nixbit 'sudo du -sh /mnt/data/electrs; df -h /mnt/data'`
-2. Push closure:
-   `nix copy --to ssh://cody@nixbit "$Toplevel"`
-3. Dry-run, then activate:
-   `ssh -t cody@nixbit "sudo $Toplevel/bin/switch-to-configuration dry-activate"`
-   `ssh -t cody@nixbit "sudo $Toplevel/bin/switch-to-configuration switch"`
-4. Reboot for systemd 262 + kernel 6.18.67:
+```bash
+nixos-rebuild switch --flake .#nixbit \
+  --target-host cody@nixbit \
+  --sudo
+```
+
+Why the flags and sudo work (AGENTS.md, commit `752d534`):
+
+- `--target-host cody@nixbit` — `cody` is a nix trusted-user on nixbit, so the
+  closure is copied without root, and activation runs on the target.
+- `--sudo` — prefixes the remote activation with `sudo`.
+  `security.sudo.wheelNeedsPassword = false` in `configuration.nix` supplies the
+  passwordless sudo, matching hermes. That replaced the narrow sudoers allowlist:
+  remote activation cannot be scoped to commands because nixos-rebuild-ng
+  authorizes `/bin/sh -c '…'`, so any rule permitting that wrapper permits a root
+  shell (AGENTS.md and `configuration.nix` explain the blast radius). `cody` is
+  effectively root-equivalent on this node; do not widen it further.
+- **Do not add `--build-host localhost`** — nixos-rebuild treats localhost as a
+  remote build host and SSH fails (`Host key verification failed`).
+- **The elevation flag depends on the flake's nixpkgs pin.** `--sudo` is the flag
+  for the current 26.05 pin. After bumping to 26.11 the flake's own nixpkgs may
+  expect `--elevate=sudo` (as nixos-unstable does — table in AGENTS.md), and
+  nixos-rebuild re-execs itself to the flake's nixpkgs binary before parsing
+  arguments. If the flag reads as "unrecognized" while `nixos-rebuild --help` lists
+  it, use `--elevate=sudo` for that pin instead; `--use-remote-sudo` works on both
+  with a deprecation warning.
+- Optional pre-check: `nixos-rebuild dry-activate --flake .#nixbit --target-host
+  cody@nixbit --sudo` (same flags; verify the flag on the 26.11 pin).
+- Manual fallback (e.g. to inspect the store path, or copy without activating):
+  ```bash
+  Toplevel=$(nix build --no-link --print-out-paths \
+    .#nixosConfigurations.nixbit.config.system.build.toplevel)
+  nix copy --to ssh://cody@nixbit "$Toplevel"
+  ssh -t cody@nixbit "sudo $Toplevel/bin/switch-to-configuration switch"
+  ```
+
+Before starting (optional): record the current index size and free space:
+
+```bash
+ssh cody@nixbit 'sudo du -sh /mnt/data/electrs; df -h /mnt/data'
+```
+
+Sequence:
+
+1. Deploy with the one command above. electrs 0.12 starts and begins reindexing.
+2. Reboot for systemd 262 + kernel 6.18.67:
    `ssh -t cody@nixbit 'sudo reboot'`
-5. electrs 0.12 starts automatically and reindexes; follow progress:
-   `ssh cody@nixbit 'sudo journalctl -u electrs -f'` — `bindex::chain` lines every
-   1000 blocks.
+   electrs restarts and resumes indexing from the DB.
+3. **After** the reboot, stop mempool to free ~2 GiB RAM for the reindex (mempool
+   holds ~2 GiB RSS; the box has 7.9 GiB total with 1.8 GiB swap already in use):
+   `ssh cody@nixbit 'sudo systemctl stop mempool'`
+   Stopping it before the switch would be undone: the switch and the reboot start
+   `wantedBy=multi-user.target` units (including mempool) again. Mempool briefly
+   runs with the new config, which is fine.
+4. Follow progress: `ssh cody@nixbit 'sudo journalctl -u electrs -f'` —
+   `bindex::chain` lines every 1000 blocks.
+5. If something other than electrs looks wrong immediately after the reboot,
+   decide within the evening whether to roll back (§6) before leaving the reindex
+   to run.
 
 ### Phase 4 — verify (next morning)
 
