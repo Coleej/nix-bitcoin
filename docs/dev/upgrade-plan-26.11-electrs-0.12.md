@@ -444,15 +444,18 @@ Executed 2026-12-15 (started ~08:15 CST).
       (kernel 6.18.67); all services active, electrs started fresh indexing.
       Stopped `mempool` after reboot to free RAM (~7.0Gi available), left
       stopped for the reindex.
-- [ ] Phase 4 — verification (pending next morning; reindex in progress:
-      at 09:22 CST ~46 ms/block, estimate ~12 h, ETA evening/morning)
+- [x] Phase 4 — verification completed 2026-12-16 morning (reindex finished
+      overnight; electrs at 980424 = bitcoind tip)
   - [x] `nixos-version` 26.11.20261214.58ac2f0 (Zokor), `uname -r` 6.18.67
-  - [x] `systemctl --failed` empty; bitcoind/lnd/electrs/rtl/albyhub/mysql/tor/nginx active
-  - [ ] electrs at chain tip (reindex running)
-  - [ ] `sudo agentsystemctl start mempool` + web UI / API check
-  - [ ] lnd synced (`lncli getinfo`), albyhub UI :8082, rtl :3000
-  - [ ] re-check `/mnt/data/electrs` (only new DB), `df -h /mnt/bitcoind-chain` (35G free)
-  - [ ] `journalctl -p err -b` clean
+  - [x] `systemctl --failed` empty; bitcoind/lnd/electrs/mempool/rtl/albyhub/mysql/tor/nginx active
+  - [x] electrs at chain tip (980424)
+  - [x] mempool restarted post-reindex; frontend :8080 200; API catching up
+  - [x] lnd synced (`lncli getinfo`: synced_to_chain/graph true, height 980424)
+  - [x] albyhub HTTP 200 on :8082; rtl 302 on :3000
+  - [x] `/mnt/data` 74G used / 208G free (new electrs DB only); `/mnt/bitcoind-chain`
+        grown on pve 2026-12-16 from 1T to 1.3T (zvol `shelf/nixbit/vm-104-disk-0`
+        +300G, `resize2fs` online): 922G used / 318G free (75%)
+  - [x] `journalctl -p err -b` clean (only pre-existing dbus duplicate-name noise)
 - [x] Docs/AGENTS corrections
 - [x] Commit
 - [x] Worktree cleanup (none present in `git worktree list`)
@@ -463,3 +466,5 @@ Executed 2026-12-15 (started ~08:15 CST).
 | 2026-12-15 08:55 CST | `nix build` toplevel | success (albyhub compiled locally) |
 | 2026-12-15 09:19 CST | `nixos-rebuild switch --target-host cody@nixbit --sudo` | activated 26.11, all units started except electrs (exit 101 DB format) |
 | 2026-12-15 09:21 CST | removed old DB dirs, rebooted, stopped mempool | 26.11 + 6.18.67 up; electrs reindexing from 0 |
+| 2026-12-16 08:20 CST | reindex complete, mempool started, Phase 4 checks | all green; lnd synced, albyhub/rtl reachable |
+| 2026-12-16 08:40 CST | pve `qm disk resize 104 scsi1 +300G` + `resize2fs /dev/sdc` | `/mnt/bitcoind-chain` 1.3T, 318G free (75%) |
